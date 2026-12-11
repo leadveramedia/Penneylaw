@@ -13,6 +13,7 @@ const path = require('path');
 const REPO_ROOT = path.join(__dirname, '..');
 const NETLIFY_TOML = path.join(REPO_ROOT, 'netlify.toml');
 const SITEMAP = path.join(REPO_ROOT, 'sitemap.xml');
+const SLUG_HISTORY = path.join(REPO_ROOT, 'config/city-slug-history.json');
 
 function parseRedirects(content) {
     const lines = content.split('\n');
@@ -65,9 +66,17 @@ function normalizeSlash(p) {
 }
 
 function knownUrls() {
-    if (!fs.existsSync(SITEMAP)) return new Set();
-    const xml = fs.readFileSync(SITEMAP, 'utf-8');
-    return new Set([...xml.matchAll(/<loc>https:\/\/penneylaw\.com([^<]*)<\/loc>/g)].map((m) => normalizeSlash(m[1]) || '/'));
+    const known = new Set();
+    if (fs.existsSync(SITEMAP)) {
+        const xml = fs.readFileSync(SITEMAP, 'utf-8');
+        for (const m of xml.matchAll(/<loc>https:\/\/penneylaw\.com([^<]*)<\/loc>/g)) known.add(normalizeSlash(m[1]) || '/');
+    }
+    // A city page renamed in Storyblok leaves the sitemap, but its old URL still 301s
+    // to the new one (netlify/edge-functions/blog-meta.js), so it's a live target.
+    if (fs.existsSync(SLUG_HISTORY)) {
+        for (const slug of Object.keys(JSON.parse(fs.readFileSync(SLUG_HISTORY, 'utf-8')))) known.add('/' + slug);
+    }
+    return known;
 }
 
 function targetExists(to, known) {

@@ -13,6 +13,7 @@ import assert from 'node:assert/strict';
 import {
     injectMeta, escapeAttr, extractTextSnippet, injectRelatedPosts, statusForStoryblok,
     renderRichText, renderPostArticle, pickRelated, formatDate, injectPost, injectBreadcrumbs,
+    findMovedSlug,
 } from '../netlify/edge-functions/blog-meta.js';
 
 const rich = (s) => ({ content: [{ content: [{ type: 'text', text: s }] }] });
@@ -198,6 +199,40 @@ assert.equal(formatDate(''), '');
     const firsts = new Set(['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'].map((seed) => pickRelated(pool, { seed })[0].url));
     assert.ok(firsts.size > 1, 'every post got the same related links');
     assert.deepEqual(pickRelated([], { seed: 'x' }), []);
+}
+
+// Renamed city pages: the old slug 301s to wherever its story lives now.
+{
+    const history = { 'roseville/car-accident-lawyer': 'u-car', 'roseville/gone': 'u-gone', 'roseville/to-blog': 'u-blog' };
+    const stories = {
+        'u-car': { status: 200, full_slug: 'roseville/roseville-car-accident-lawyer' },
+        'u-gone': { status: 404 },
+        'u-blog': { status: 200, full_slug: 'blog/some-post' },
+    };
+    const fake = (storyblokStatus) => async (u) => {
+        const s = String(u);
+        if (s.endsWith('/config/city-slug-history.json')) return { ok: true, status: 200, json: async () => history };
+        const uuid = s.match(/stories\/([^?]+)\?find_by=uuid/)[1];
+        const st = stories[uuid];
+        const status = storyblokStatus || st.status;
+        return { ok: status === 200, status, json: async () => ({ story: { full_slug: st.full_slug } }) };
+    };
+    const origin = 'https://penneylaw.com';
+    assert.equal(await findMovedSlug(origin, 'roseville/car-accident-lawyer', fake()), 'roseville/roseville-car-accident-lawyer');
+    assert.equal(await findMovedSlug(origin, 'roseville/roseville-car-accident-lawyer', fake()), null, 'unknown slug: plain 404');
+    assert.equal(await findMovedSlug(origin, 'roseville/gone', fake()), null, 'unpublished story: plain 404');
+    assert.equal(await findMovedSlug(origin, 'roseville/to-blog', fake()), null, 'only redirects to a city page');
+    history['roseville/same'] = 'u-car'; stories['u-car'].full_slug = 'roseville/same';
+    assert.equal(await findMovedSlug(origin, 'roseville/same', fake()), null, 'same slug: no self-redirect');
+    stories['u-car'].full_slug = 'roseville/roseville-car-accident-lawyer';
+    await assert.rejects(findMovedSlug(origin, 'roseville/car-accident-lawyer', fake(500)), 'Storyblok down must be a 503, not a 404');
+    // Storyblok keeps capitals (a real rename: roseville/Roseville-car-accident-lawyer).
+    stories['u-car'].full_slug = 'roseville/Roseville-car-accident-lawyer';
+    history['roseville/Roseville-car-accident-lawyer'] = 'u-car';
+    assert.equal(await findMovedSlug(origin, 'roseville/car-accident-lawyer', fake()), 'roseville/Roseville-car-accident-lawyer', 'capitalised target still redirects');
+    assert.equal(await findMovedSlug(origin, 'roseville/roseville-car-accident-lawyer', fake()), 'roseville/Roseville-car-accident-lawyer', 'other casing of the live slug reaches it');
+    const noHistory = async () => ({ ok: false, status: 404 });
+    assert.equal(await findMovedSlug(origin, 'roseville/car-accident-lawyer', noHistory), null);
 }
 
 console.log('test-edge-meta: all assertions passed');

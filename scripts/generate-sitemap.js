@@ -15,6 +15,7 @@ const fetch = require('node-fetch');
 const SITE_URL = 'https://penneylaw.com';
 const ROOT_DIR = path.resolve(__dirname, '..');
 const OUTPUT_FILE = path.join(ROOT_DIR, 'sitemap.xml');
+const SLUG_HISTORY_FILE = path.join(ROOT_DIR, 'config/city-slug-history.json');
 
 // Storyblok config (public read-only token, same as blog.js)
 const STORYBLOK_TOKEN = 'yDLol9DLwFeUUgsyYx3rcQtt';
@@ -381,9 +382,13 @@ async function writeSitemap(staticPages, cityListings, locationsPage, attorneyPa
         changefreq: 'monthly',
     });
     const cityPosts = [];
+    const citySlugs = {}; // full_slug -> story uuid, for config/city-slug-history.json
     for (const city of CITY_SLUGS) {
         const posts = await fetchStoriesFromFolder(`${city}/`, {
-            buildUrl: (s) => `${SITE_URL}/${city}/${s.slug}`,
+            buildUrl: (s) => {
+                citySlugs[s.full_slug] = s.uuid;
+                return `${SITE_URL}/${city}/${s.slug}`;
+            },
             getLastmod: cmsDateLastmod,
             priority: '0.6',
             changefreq: 'monthly',
@@ -410,6 +415,37 @@ async function writeSitemap(staticPages, cityListings, locationsPage, attorneyPa
         `${attorneyPages.length} attorney pages + ` +
         `${blogPosts.length} blog + ${newsPosts.length} accident-news + ${cityPosts.length} city posts)`
     );
+
+    await writeSlugHistory(citySlugs);
+}
+
+/**
+ * Every slug a city story has ever been published under: full_slug -> story uuid.
+ * netlify/edge-functions/blog-meta.js looks a missing /{city}/{slug} up here and 301s
+ * to that story's current slug, so renaming a page in Storyblok never 404s its old URL.
+ *
+ * Entries are never dropped. Netlify builds don't commit back, so the live copy is
+ * merged in too: a slug first seen on a Netlify build survives the next one.
+ */
+async function writeSlugHistory(current) {
+    const committed = fs.existsSync(SLUG_HISTORY_FILE)
+        ? JSON.parse(fs.readFileSync(SLUG_HISTORY_FILE, 'utf8'))
+        : {};
+    let live = {};
+    try {
+        const res = await fetch(`${SITE_URL}/config/city-slug-history.json`);
+        if (res.ok) live = await res.json();
+    } catch (err) {
+        console.warn(`::warning::Live city-slug-history.json unreadable (${err.message}); merging committed + current only.`);
+    }
+    // Storyblok keeps capitals in slugs, and a capital makes a second, case-different URL.
+    for (const slug of Object.keys(current).filter((k) => /[A-Z]/.test(k))) {
+        console.warn(`::warning::City page slug "${slug}" has capital letters; rename it to lowercase in Storyblok (the old URL 301s automatically).`);
+    }
+    const merged = { ...live, ...committed, ...current };
+    const sorted = Object.fromEntries(Object.keys(merged).sort().map((k) => [k, merged[k]]));
+    fs.writeFileSync(SLUG_HISTORY_FILE, JSON.stringify(sorted, null, 2) + '\n', 'utf-8');
+    console.log(`Wrote config/city-slug-history.json (${Object.keys(sorted).length} slugs, ${Object.keys(current).length} live now)`);
 }
 
 // Exported so scripts/build-archives.js can reuse the Storyblok fetcher instead of

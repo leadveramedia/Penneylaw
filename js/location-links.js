@@ -72,8 +72,13 @@
         .then(function (data) {
             if (!data.stories || !data.stories.length) return;
 
+            // Base practice slug -> real slug. SEO renames can add the city as a prefix
+            // (roseville-car-accident-lawyer) or say attorney, so cards match on
+            // car-accident-lawyer either way; links use the real slug.
             var published = {};
-            data.stories.forEach(function (s) { published[s.slug] = true; });
+            data.stories.forEach(function (s) {
+                published[s.slug.toLowerCase().replace(new RegExp('^' + city + '-'), '').replace(/-attorney$/, '-lawyer')] = s.slug;
+            });
 
             var linked = {};
 
@@ -85,7 +90,7 @@
                 var slug = SERVICE_SLUGS[h3.textContent.trim()];
                 if (slug && published[slug] && !linked[slug]) {
                     var a = document.createElement('a');
-                    a.href = '/' + city + '/' + slug;
+                    a.href = '/' + city + '/' + published[slug];
                     a.className = card.className;
                     a.setAttribute('style', card.getAttribute('style') || '');
                     a.style.textDecoration = 'none';
@@ -107,7 +112,7 @@
                 if (linked[slug] || !/-lawyer$/.test(slug)) return;
                 var info = SLUG_INFO[slug] || { label: labelFromSlug(slug), blurb: '' };
                 var a = document.createElement('a');
-                a.href = '/' + city + '/' + slug;
+                a.href = '/' + city + '/' + published[slug];
                 styleAsCardLink(a, refCard);
                 var h3 = document.createElement('h3');
                 h3.setAttribute('style', 'color: var(--dark-azure);');

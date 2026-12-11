@@ -434,6 +434,17 @@ export default async (request, context) => {
 
         const outcome = statusForStoryblok(storyResponse.status);
         if (outcome === 404) {
+            // A city page renamed in Storyblok: 301 the old slug to the new one.
+            const moved = contentType === 'city' ? await findMovedSlug(url.origin, slug) : null;
+            if (moved) {
+                const target = new URL(url); // keeps the query string (gclid, utm_*)
+                target.pathname = '/' + moved;
+                const headers = new Headers({ Location: target.toString() });
+                headers.set('Cache-Control', BROWSER_CACHE);
+                // Short, like a 404: a page renamed back must not loop for an hour.
+                headers.set('Netlify-CDN-Cache-Control', CDN_CACHE_NOT_FOUND);
+                return new Response(null, { status: 301, headers });
+            }
             return await notFoundResponse(url);
         }
         if (outcome === 503) {
@@ -551,6 +562,44 @@ async function unavailableResponse(context) {
     headers.set('Netlify-CDN-Cache-Control', 'no-store');
     headers.set('Retry-After', RETRY_AFTER_SECONDS);
     return new Response(await response.text(), { status: 503, headers });
+}
+
+/**
+ * Was this missing city slug renamed? config/city-slug-history.json (written by
+ * scripts/generate-sitemap.js) maps every slug a city story was ever published under
+ * to the story's uuid, and the story's current slug is where the old one now lives.
+ *
+ * Storyblok slugs are case-sensitive and keep capitals, so the lookup ignores case:
+ * /roseville/roseville-x and /roseville/Roseville-x both reach the one real page,
+ * whichever casing Storyblok currently has.
+ *
+ * Returns that current full_slug, or null when there's nothing to redirect to (slug
+ * never existed, story unpublished/deleted, or its new home isn't a city page this
+ * function serves). Throws on a Storyblok failure, so the handler answers 503 rather
+ * than 404 for a page that only moved.
+ * Exported for scripts/test-edge-meta.mjs.
+ */
+export async function findMovedSlug(origin, slug, fetchFn = fetch) {
+    let history;
+    try {
+        const res = await fetchFn(new URL('/config/city-slug-history.json', origin));
+        if (!res.ok) return null;
+        history = await res.json();
+    } catch {
+        return null;
+    }
+    const lower = slug.toLowerCase();
+    const uuid = history[slug] || history[Object.keys(history).find((k) => k.toLowerCase() === lower)];
+    if (!uuid) return null;
+
+    const res = await fetchFn(`${STORYBLOK_API}/stories/${uuid}?find_by=uuid&token=${STORYBLOK_TOKEN}&version=published`);
+    const outcome = statusForStoryblok(res.status);
+    if (outcome === 404) return null;
+    if (outcome === 503) throw new Error(`Storyblok uuid ${uuid} returned ${res.status}`);
+
+    const current = (await res.json()).story.full_slug;
+    const m = /^([a-z]+)\/[a-z0-9][\w-]*$/i.exec(current || '');
+    return m && current !== slug && CITY_FOLDERS.indexOf(m[1]) !== -1 ? current : null;
 }
 
 /**
